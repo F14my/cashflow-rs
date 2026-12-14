@@ -20,5 +20,5 @@ pub use infrastructure::sqlite_curve_store as curve_store;
 
 pub use domain::cashflow::{build_cashflows, CalcConfig};
 pub use domain::error::{Error, Result};
-pub use domain::model::{CashFlow, Deal, DiscountedCashFlow};
+pub use domain::model::{CashFlow, Deal, DiscountedCashFlow, EventType};
 pub use domain::valuation::{calculate_deal, DealResult, DealSummary};

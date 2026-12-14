@@ -17,6 +17,9 @@ impl IndicatorHistory {
     }
 
     pub fn insert(&mut self, indicator: &str, mut points: Vec<(Date, f64)>) -> Result<()> {
+        if points.iter().any(|(_, r)| !r.is_finite()) {
+            bail!("indicator {indicator}: rates must be finite");
+        }
         points.sort_by_key(|p| p.0);
         if points.windows(2).any(|w| w[0].0 == w[1].0) {
             bail!("indicator {indicator}: duplicate dates");

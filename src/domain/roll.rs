@@ -29,7 +29,7 @@ pub fn roll_forward(deal: &Deal, balance: f64, to: Date) -> Option<Deal> {
     if to <= deal.report_date {
         return Some(deal.clone());
     }
-    if balance <= REPAID {
+    if balance.abs() <= REPAID {
         return None;
     }
     let mut rolled = deal.clone();
@@ -96,6 +96,8 @@ mod tests {
             principal_payments: vec![],
             product: None,
             behavior_model: None,
+            prepayment: None,
+            warnings: Vec::new(),
         }
     }
 
@@ -115,11 +117,25 @@ mod tests {
     }
 
     #[test]
+    fn negative_balance_deposit_rolls_forward() {
+        let mut dep = deal();
+        dep.outstanding_principal = -1000.0;
+        let r = roll_forward(&dep, -1000.0, d(2022, 9, 30)).unwrap();
+        assert_eq!(r.outstanding_principal, -1000.0);
+    }
+
+    #[test]
     fn explicit_principal_schedule_sets_the_balance() {
         let mut x = deal();
         x.principal_payments = vec![
-            PrincipalPayment { date: d(2022, 9, 30), amount: 400.0 },
-            PrincipalPayment { date: d(2022, 12, 31), amount: 600.0 },
+            PrincipalPayment {
+                date: d(2022, 9, 30),
+                amount: 400.0,
+            },
+            PrincipalPayment {
+                date: d(2022, 12, 31),
+                amount: 600.0,
+            },
         ];
         let r = roll_forward(&x, 999.0, d(2022, 10, 15)).unwrap();
         assert_eq!(r.outstanding_principal, 600.0);

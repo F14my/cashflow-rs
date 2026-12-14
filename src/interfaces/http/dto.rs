@@ -63,6 +63,10 @@ pub struct IndicatorPointDto {
 #[derive(Debug, Serialize)]
 pub struct SummaryDto {
     pub principal: f64,
+    pub scheduled_principal: f64,
+    pub prepayment: f64,
+    pub main_interest: f64,
+    pub subsidy: f64,
     pub interest: f64,
     pub total_cf: f64,
     pub pv_principal: f64,
@@ -74,6 +78,10 @@ impl From<&DealSummary> for SummaryDto {
     fn from(s: &DealSummary) -> Self {
         Self {
             principal: s.principal,
+            scheduled_principal: s.scheduled_principal,
+            prepayment: s.prepayment,
+            main_interest: s.main_interest,
+            subsidy: s.subsidy,
             interest: s.interest,
             total_cf: s.total_cf,
             pv_principal: s.pv_principal,
@@ -85,6 +93,7 @@ impl From<&DealSummary> for SummaryDto {
 
 #[derive(Debug, Serialize)]
 pub struct CashflowDto {
+    pub event_type: String,
     pub date: String,
     pub principal: f64,
     pub interest: f64,
@@ -114,6 +123,7 @@ pub struct DealScenarioDto {
 #[derive(Debug, Serialize)]
 pub struct DealDto {
     pub deal_id: i64,
+    pub warnings: Vec<crate::domain::model::CalculationWarning>,
     pub scenarios: Vec<DealScenarioDto>,
 }
 
@@ -141,12 +151,15 @@ pub struct ValuationResponse {
     pub scenarios: Vec<ScenarioTotalDto>,
     pub deals: Vec<DealDto>,
     pub deal_count: usize,
+    pub rejected: Vec<super::portfolio::RejectedDto>,
+    pub rejected_total: usize,
     pub elapsed_ms: f64,
 }
 
 pub fn deal_dto(v: &DealValuation, scenarios: &[String], include_cashflows: bool) -> DealDto {
     DealDto {
         deal_id: v.deal_id,
+        warnings: v.warnings.clone(),
         scenarios: v
             .scenarios
             .iter()
@@ -160,6 +173,7 @@ pub fn deal_dto(v: &DealValuation, scenarios: &[String], include_cashflows: bool
                         d.cashflows
                             .iter()
                             .map(|c| CashflowDto {
+                                event_type: c.cashflow.event_type.as_str().to_string(),
                                 date: c.cashflow.cashflow_date.to_string(),
                                 principal: c.cashflow.principal_cf,
                                 interest: c.cashflow.interest_cf,

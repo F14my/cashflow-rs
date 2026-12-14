@@ -4,7 +4,7 @@ use cashflow::domain::curves::Compounding;
 use cashflow::domain::indicators::IndicatorHistory;
 use cashflow::domain::valuation::DealSummary;
 use cashflow::infrastructure::csv_curves::load_curve_csv;
-use cashflow::infrastructure::csv_deals::for_each_deal_chunk;
+use cashflow::infrastructure::csv_deals::for_each_deal_batch;
 use cashflow::infrastructure::csv_indicators::load_indicator_csv;
 use cashflow::infrastructure::sqlite_curve_store::CurveStore;
 use std::collections::HashSet;
@@ -23,7 +23,7 @@ cfcalc — расчёт и дисконтирование денежных по�
          [--out FILE] [--summary FILE] [--threads N] [--chunk-size N]
          [--act-act-as-365]
 
-  --deals FILE          CSV сделок (`;`), по умолчанию data/deals.csv
+  --deals FILE          CSV сделок (`;`), по умолчанию data/prepayments_deals.csv
   --indicator CODE=FILE история индикатора effective_date;rate_percent
                         (по умолчанию CBKEY1M=data/cbkey1m.csv)
   --discount-curve FILE узлы curve_date;currency;tenor_days;zero_rate_percent
@@ -56,7 +56,7 @@ struct Args {
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut deals = PathBuf::from("data/deals.csv");
+    let mut deals = PathBuf::from("data/prepayments_deals.csv");
     let mut indicators = Vec::new();
     let mut discount_curve = None;
     let mut curve_db = None;
@@ -171,7 +171,7 @@ fn run() -> Result<(), String> {
 
     let mut output = output_writer(&args.out)?;
     output
-        .write_all(b"deal_id;cashflow_date;currency;interest_period_start;interest_period_end;principal_cf;interest_cf;total_cf;balance_before;balance_after;curve_date;discount_time;zero_rate;discount_factor;discounted_principal_cf;discounted_interest_cf;discounted_total_cf\n")
+        .write_all(b"deal_id;cashflow_date;event_type;currency;interest_period_start;interest_period_end;principal_cf;interest_cf;total_cf;balance_before;balance_after;curve_date;discount_time;zero_rate;discount_factor;discounted_principal_cf;discounted_interest_cf;discounted_total_cf\n")
         .map_err(|e| e.to_string())?;
     let mut summary_output = args
         .summary
@@ -184,7 +184,7 @@ fn run() -> Result<(), String> {
         .transpose()?;
     if let Some(writer) = summary_output.as_mut() {
         writer
-            .write_all(b"deal_id;principal;interest;total_cf;pv_principal;pv_interest;npv\n")
+            .write_all(b"deal_id;principal;interest;total_cf;pv_principal;pv_interest;npv;scheduled_principal;prepayment;main_interest;subsidy\n")
             .map_err(|e| e.to_string())?;
     }
 
@@ -195,7 +195,25 @@ fn run() -> Result<(), String> {
     let mut errors = 0usize;
     let mut line = String::with_capacity(512);
 
-    for_each_deal_chunk(&args.deals, args.chunk_size, |mut deals| {
+    for_each_deal_batch(&args.deals, args.chunk_size, |batch| {
+        let mut deals = batch.deals;
+        for rejected in batch.rejected {
+            if args
+                .deal_ids
+                .as_ref()
+                .is_none_or(|ids| rejected.deal_id.is_some_and(|id| ids.contains(&id)))
+            {
+                if let Some(id) = rejected.deal_id {
+                    found.insert(id);
+                }
+                errors += 1;
+                deal_count += 1;
+                eprintln!(
+                    "ERROR line={} deal_id={:?}: {}",
+                    rejected.line, rejected.deal_id, rejected.error
+                );
+            }
+        }
         if let Some(wanted) = &args.deal_ids {
             deals.retain(|deal| {
                 let keep = wanted.contains(&deal.deal_id);
@@ -209,6 +227,12 @@ fn run() -> Result<(), String> {
         let scenarios = [args.scenario.clone()];
         let service = ValuationService::new(&indicators, &curves, args.cfg, args.threads);
         for valuation in service.value(&deals, &args.curve_type, &scenarios) {
+            for warning in &valuation.warnings {
+                eprintln!(
+                    "WARNING deal_id={} {} {}: {}",
+                    valuation.deal_id, warning.code, warning.field, warning.message
+                );
+            }
             let discounted = match valuation
                 .scenarios
                 .into_iter()
@@ -237,12 +261,7 @@ fn run() -> Result<(), String> {
                     .write_all(line.as_bytes())
                     .map_err(|e| cashflow::Error::new(e.to_string()))?;
             }
-            total.principal += summary.principal;
-            total.interest += summary.interest;
-            total.total_cf += summary.total_cf;
-            total.pv_principal += summary.pv_principal;
-            total.pv_interest += summary.pv_interest;
-            total.npv += summary.npv;
+            total.add(&summary);
             ok_count += 1;
         }
         output
@@ -292,9 +311,10 @@ fn write_cashflow(line: &mut String, discounted: &cashflow::DiscountedCashFlow) 
     let cf = &discounted.cashflow;
     let _ = writeln!(
         line,
-        "{};{};{};{};{};{:.2};{:.2};{:.2};{:.2};{:.2};{};{:.10};{:.10};{:.12};{:.2};{:.2};{:.2}",
+        "{};{};{};{};{};{};{:.2};{:.2};{:.2};{:.2};{:.2};{};{:.10};{:.10};{:.12};{:.2};{:.2};{:.2}",
         cf.deal_id,
         cf.cashflow_date,
+        cf.event_type,
         cf.currency,
         cf.interest_period_start,
         cf.interest_period_end,
@@ -322,13 +342,17 @@ fn write_summary(line: &mut String, summary: &DealSummary) {
 fn write_summary_values(line: &mut String, summary: &DealSummary) {
     let _ = write!(
         line,
-        "{:.2};{:.2};{:.2};{:.2};{:.2};{:.2}",
+        "{:.2};{:.2};{:.2};{:.2};{:.2};{:.2};{:.2};{:.2};{:.2};{:.2}",
         summary.principal,
         summary.interest,
         summary.total_cf,
         summary.pv_principal,
         summary.pv_interest,
-        summary.npv
+        summary.npv,
+        summary.scheduled_principal,
+        summary.prepayment,
+        summary.main_interest,
+        summary.subsidy
     );
 }
 

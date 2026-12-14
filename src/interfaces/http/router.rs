@@ -9,7 +9,7 @@ use crate::domain::curves::{Compounding, CurvePoint, CurveSet, ZeroCurve};
 use crate::domain::dates::parse_date;
 use crate::domain::error::{Error, Result};
 use crate::domain::indicators::IndicatorHistory;
-use crate::infrastructure::csv_deals::parse_deal_records;
+use crate::infrastructure::csv_deals::parse_deal_batch;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -148,20 +148,43 @@ fn value(
     };
     let indicators = merged_indicators(&state, &req.indicators)?;
     let (columns, rows) = records_to_table(&req.deals);
-    let deals = parse_deal_records(&columns, &rows).map_err(invalid)?;
+    let batch = parse_deal_batch(&columns, &rows, None, state.threads).map_err(invalid)?;
+    let rejected = batch.rejected;
+    let mut seen = std::collections::HashSet::new();
+    let mut rejected = rejected;
+    let mut deals = Vec::new();
+    for deal in batch.deals {
+        if seen.insert(deal.deal_id) {
+            deals.push(deal);
+        } else {
+            rejected.push(crate::infrastructure::csv_deals::RejectedRow {
+                line: 0,
+                deal_id: Some(deal.deal_id),
+                error: "duplicate deal_id".into(),
+            });
+        }
+    }
     let cfg = CalcConfig {
         act_act_as_365: req.act_act_as_365,
     };
     let service = ValuationService::new(indicators.as_ref(), &curves, cfg, state.threads);
     let valuations = service.value(&deals, CURVE_TYPE, &scenarios);
-    let totals = scenario_totals(&valuations, &scenarios);
+    let mut totals = scenario_totals(&valuations, &scenarios);
+    for total in &mut totals {
+        total.failed += rejected.len();
+    }
     Ok(ValuationResponse {
         scenarios: totals.iter().map(Into::into).collect(),
         deals: valuations
             .iter()
             .map(|v| deal_dto(v, &scenarios, req.include_cashflows))
             .collect(),
-        deal_count: deals.len(),
+        deal_count: req.deals.len(),
+        rejected_total: rejected.len(),
+        rejected: rejected
+            .iter()
+            .map(super::portfolio::RejectedDto::from)
+            .collect(),
         elapsed_ms: started.elapsed().as_secs_f64() * 1e3,
     })
 }

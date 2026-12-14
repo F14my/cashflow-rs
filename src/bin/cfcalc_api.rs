@@ -49,11 +49,16 @@ async fn main() {
     }
 
     let max_portfolios = env_or("CFCALC_MAX_PORTFOLIOS", "4").parse().unwrap_or(4);
-    let idle = env_or("CFCALC_PORTFOLIO_IDLE_S", "7200").parse().unwrap_or(7200);
+    let idle = env_or("CFCALC_PORTFOLIO_IDLE_S", "7200")
+        .parse()
+        .unwrap_or(7200);
     let app = router(AppState {
         indicators: Arc::new(indicators),
         threads,
-        portfolios: Arc::new(PortfolioStore::new(max_portfolios, Duration::from_secs(idle))),
+        portfolios: Arc::new(PortfolioStore::new(
+            max_portfolios,
+            Duration::from_secs(idle),
+        )),
     });
     let listener = match tokio::net::TcpListener::bind(&addr).await {
         Ok(l) => l,

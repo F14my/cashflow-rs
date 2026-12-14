@@ -26,6 +26,12 @@ pub fn discount_cashflow(
     let discounted_principal_cf = cashflow.principal_cf * discount_factor;
     let discounted_interest_cf = cashflow.interest_cf * discount_factor;
     let discounted_total_cf = discounted_principal_cf + discounted_interest_cf;
+    if !discounted_total_cf.is_finite()
+        || !discounted_principal_cf.is_finite()
+        || !discounted_interest_cf.is_finite()
+    {
+        bail!("non-finite discounted cash flow");
+    }
     Ok(DiscountedCashFlow {
         cashflow,
         curve_date: curve.curve_date,
@@ -86,6 +92,7 @@ impl DiscountTable {
 mod tests {
     use super::*;
     use crate::domain::curves::{Compounding, CurvePoint};
+    use crate::domain::model::EventType;
     use chrono::NaiveDate;
 
     #[test]
@@ -104,6 +111,7 @@ mod tests {
         let cf = CashFlow {
             deal_id: 1,
             cashflow_date: NaiveDate::from_ymd_opt(2024, 12, 31).unwrap(),
+            event_type: EventType::Principal,
             currency: "RUB".into(),
             interest_period_start: report,
             interest_period_end: NaiveDate::from_ymd_opt(2024, 12, 31).unwrap(),
@@ -124,8 +132,14 @@ mod tests {
             report,
             "RUB",
             vec![
-                CurvePoint { tenor_days: 30, zero_rate: 0.08 },
-                CurvePoint { tenor_days: 3650, zero_rate: 0.11 },
+                CurvePoint {
+                    tenor_days: 30,
+                    zero_rate: 0.08,
+                },
+                CurvePoint {
+                    tenor_days: 3650,
+                    zero_rate: 0.11,
+                },
             ],
             Compounding::Annual,
         )
@@ -135,6 +149,7 @@ mod tests {
             let cf = CashFlow {
                 deal_id: 1,
                 cashflow_date: report + chrono::Days::new(days as u64),
+                event_type: EventType::Principal,
                 currency: "RUB".into(),
                 interest_period_start: report,
                 interest_period_end: report,
@@ -143,7 +158,9 @@ mod tests {
                 balance_before: 0.0,
                 balance_after: 0.0,
             };
-            let direct = discount_cashflow(cf, report, &curve).unwrap().discount_factor;
+            let direct = discount_cashflow(cf, report, &curve)
+                .unwrap()
+                .discount_factor;
             assert_eq!(table.factor(days).unwrap(), direct, "days={days}");
         }
     }

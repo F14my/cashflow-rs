@@ -32,6 +32,12 @@ struct DealRow {
     accrued_interest: Option<f64>,
     product: Option<String>,
     behavior_model_cd: Option<String>,
+    #[serde(default)]
+    prepayment_rate_monthly: Option<f64>,
+    #[serde(default)]
+    prepayment_mode: Option<String>,
+    #[serde(default)]
+    prepayment_models: Option<String>,
     interest_payment: Option<String>,
     principal_payment: Option<String>,
     repricing_dttm_schedule: Option<String>,
@@ -190,6 +196,42 @@ fn sub_rate_spec(r: &DealRow) -> Result<Option<RateSpec>> {
     }))
 }
 
+fn prepayment_config(r: &DealRow) -> Result<Option<crate::domain::prepayment::PrepaymentConfig>> {
+    use crate::domain::prepayment::{ModelSpec, PrepaymentConfig, PrepaymentMode};
+    let full_models = non_empty(&r.prepayment_models);
+    if full_models.is_none()
+        && r.prepayment_rate_monthly.is_none()
+        && non_empty(&r.prepayment_mode).is_none()
+    {
+        return Ok(None);
+    }
+    let mode = PrepaymentMode::parse(
+        non_empty(&r.prepayment_mode).ok_or_else(|| Error::new("prepayment_mode is required"))?,
+    )?;
+    if full_models.is_some()
+        && (r.prepayment_rate_monthly.is_some() || non_empty(&r.behavior_model_cd).is_some())
+    {
+        bail!("use either prepayment_models or behavior_model_cd + prepayment_rate_monthly");
+    }
+    let models = if let Some(json) = full_models {
+        serde_json::from_str::<Vec<ModelSpec>>(json)
+            .map_err(|e| Error::new(format!("prepayment_models: {e}")))?
+    } else {
+        vec![ModelSpec {
+            code: non_empty(&r.behavior_model_cd)
+                .ok_or_else(|| Error::new("behavior_model_cd is required"))?
+                .into(),
+            monthly_rate: r
+                .prepayment_rate_monthly
+                .ok_or_else(|| Error::new("prepayment_rate_monthly is required"))?,
+            parameters: Default::default(),
+        }]
+    };
+    let config = PrepaymentConfig { mode, models };
+    crate::domain::prepayment::DEFAULT_MODELS.validate(&config)?;
+    Ok(Some(config))
+}
+
 fn to_deal(r: &DealRow) -> Result<Deal> {
     let report_date = req_date(&r.report_dttm, "report_dttm")?;
     if let Some(drd) = opt(&r.deal_report_dttm, "deal_report_dttm", parse_date)? {
@@ -225,38 +267,10 @@ fn to_deal(r: &DealRow) -> Result<Deal> {
             .collect(),
         product: non_empty(&r.product).map(String::from),
         behavior_model: non_empty(&r.behavior_model_cd).map(String::from),
+        prepayment: prepayment_config(r)?,
+        warnings: Vec::new(),
     };
-    validate_deal(&deal)?;
-    Ok(deal)
-}
-
-fn validate_deal(deal: &Deal) -> Result<()> {
-    if deal.deal_date > deal.report_date {
-        bail!(
-            "deal_date {} is after report_date {}",
-            deal.deal_date,
-            deal.report_date
-        );
-    }
-    if deal.maturity_date <= deal.report_date {
-        bail!(
-            "maturity_date {} must be after report_date {}",
-            deal.maturity_date,
-            deal.report_date
-        );
-    }
-    if deal.currency.is_empty() {
-        bail!("currency_id is empty");
-    }
-    for (name, value) in [
-        ("current_principal_amt", deal.outstanding_principal),
-        ("interest_rate", deal.rate_spec.interest_rate),
-    ] {
-        if !value.is_finite() {
-            bail!("{name} must be finite");
-        }
-    }
-    Ok(())
+    crate::domain::validation::normalize_deal(&deal)
 }
 
 pub fn parse_deals(path: &Path) -> Result<Vec<Deal>> {
@@ -360,8 +374,11 @@ pub fn parse_deal_batch(
     }
     let headers = csv::StringRecord::from(columns.iter().map(|c| c.trim()).collect::<Vec<_>>());
     let currency_col = columns.iter().position(|c| c.trim() == "currency_id");
+    let id_col = columns.iter().position(|c| c.trim() == "deal_id");
 
-    let one = |line: usize, values: &Vec<String>| -> std::result::Result<Option<Deal>, RejectedRow> {
+    let one = |line: usize,
+               values: &Vec<String>|
+     -> std::result::Result<Option<Deal>, RejectedRow> {
         if values.len() != columns.len() {
             return Err(RejectedRow {
                 line,
@@ -378,35 +395,52 @@ pub fn parse_deal_batch(
         let record = csv::StringRecord::from(values.iter().map(|v| v.trim()).collect::<Vec<_>>());
         let row: DealRow = record
             .deserialize(Some(&headers))
-            .map_err(|e| RejectedRow { line, deal_id: None, error: e.to_string() })?;
-        to_deal(&row)
-            .map(Some)
-            .map_err(|e| RejectedRow { line, deal_id: Some(row.deal_id), error: e.to_string() })
+            .map_err(|e| RejectedRow {
+                line,
+                deal_id: id_col.and_then(|c| values[c].parse().ok()),
+                error: e.to_string(),
+            })?;
+        to_deal(&row).map(Some).map_err(|e| RejectedRow {
+            line,
+            deal_id: Some(row.deal_id),
+            error: e.to_string(),
+        })
     };
 
     let threads = threads.clamp(1, rows.len().max(1));
     let chunk = rows.len().div_ceil(threads).max(1);
-    let parts: Vec<Vec<std::result::Result<Option<Deal>, RejectedRow>>> = std::thread::scope(|s| {
-        let handles: Vec<_> = rows
-            .chunks(chunk)
+    let parts: Vec<Vec<std::result::Result<Option<Deal>, RejectedRow>>> = if threads == 1 {
+        vec![rows
+            .iter()
             .enumerate()
-            .map(|(k, part)| {
-                let one = &one;
-                s.spawn(move || {
-                    part.iter()
-                        .enumerate()
-                        .map(|(i, r)| one(k * chunk + i + 1, r))
-                        .collect::<Vec<_>>()
+            .map(|(i, r)| one(i + 1, r))
+            .collect()]
+    } else {
+        std::thread::scope(|s| {
+            let handles: Vec<_> = rows
+                .chunks(chunk)
+                .enumerate()
+                .map(|(k, part)| {
+                    let one = &one;
+                    s.spawn(move || {
+                        part.iter()
+                            .enumerate()
+                            .map(|(i, r)| one(k * chunk + i + 1, r))
+                            .collect::<Vec<_>>()
+                    })
                 })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|h| h.join().expect("deal parser worker panicked"))
-            .collect()
-    });
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("deal parser worker panicked"))
+                .collect()
+        })
+    };
 
-    let mut batch = DealBatch { deals: Vec::with_capacity(rows.len()), ..Default::default() };
+    let mut batch = DealBatch {
+        deals: Vec::with_capacity(rows.len()),
+        ..Default::default()
+    };
     for item in parts.into_iter().flatten() {
         match item {
             Ok(Some(deal)) => batch.deals.push(deal),
@@ -415,4 +449,78 @@ pub fn parse_deal_batch(
         }
     }
     Ok(batch)
+}
+
+/// Streaming CLI input with the same per-row isolation as portfolio uploads.
+pub fn for_each_deal_batch(
+    path: &Path,
+    chunk_size: usize,
+    mut consume: impl FnMut(DealBatch) -> Result<()>,
+) -> Result<()> {
+    if chunk_size == 0 {
+        bail!("chunk size must be greater than zero");
+    }
+    let mut reader = csv::ReaderBuilder::new()
+        .delimiter(b';')
+        .trim(csv::Trim::All)
+        .from_path(path)
+        .map_err(|e| Error::new(format!("{}: {e}", path.display())))?;
+    let columns: Vec<String> = reader
+        .headers()
+        .map_err(|e| Error::new(e.to_string()))?
+        .iter()
+        .map(String::from)
+        .collect();
+    if !columns.iter().any(|c| c == "deal_id") {
+        bail!("deal records have no deal_id field");
+    }
+    let mut seen = HashSet::new();
+    let mut rows = Vec::with_capacity(chunk_size.min(100_000));
+    let mut lines = Vec::new();
+    let mut malformed = Vec::new();
+    let mut flush = |rows: &mut Vec<Vec<String>>,
+                     lines: &mut Vec<usize>,
+                     malformed: &mut Vec<RejectedRow>|
+     -> Result<()> {
+        let mut batch = parse_deal_batch(&columns, rows, None, 1)?;
+        for r in &mut batch.rejected {
+            r.line = lines[r.line - 1];
+        }
+        batch.rejected.append(malformed);
+        batch.deals.retain(|deal| {
+            if seen.insert(deal.deal_id) {
+                true
+            } else {
+                batch.rejected.push(RejectedRow {
+                    line: 0,
+                    deal_id: Some(deal.deal_id),
+                    error: "duplicate deal_id".into(),
+                });
+                false
+            }
+        });
+        rows.clear();
+        lines.clear();
+        consume(batch)
+    };
+    for (index, record) in reader.records().enumerate() {
+        match record {
+            Err(e) => malformed.push(RejectedRow {
+                line: index + 1,
+                deal_id: None,
+                error: e.to_string(),
+            }),
+            Ok(record) => {
+                rows.push(record.iter().map(String::from).collect());
+                lines.push(index + 1);
+            }
+        }
+        if rows.len() + malformed.len() >= chunk_size {
+            flush(&mut rows, &mut lines, &mut malformed)?;
+        }
+    }
+    if !rows.is_empty() || !malformed.is_empty() {
+        flush(&mut rows, &mut lines, &mut malformed)?;
+    }
+    Ok(())
 }

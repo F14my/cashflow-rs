@@ -56,6 +56,38 @@ impl<'a> RateEngine<'a> {
         Ok(out)
     }
 
+    /// Future repricing event dates strictly inside `(report_date, maturity_date)`.
+    pub fn repricing_events(&self, spec: &RateSpec) -> Result<Vec<Date>> {
+        let (report, maturity) = (self.deal.report_date, self.deal.maturity_date);
+        let mut out: Vec<Date> = spec
+            .rate_schedule
+            .iter()
+            .chain(spec.fixed_rate_schedule.iter())
+            .map(|r| r.date)
+            .filter(|d| report < *d && *d < maturity)
+            .collect();
+        if spec.rate_type == RateType::Float {
+            out.extend(
+                spec.repricing_dates
+                    .iter()
+                    .copied()
+                    .filter(|d| report < *d && *d < maturity),
+            );
+            if let Some(rule) = &spec.repricing_rule {
+                if matches!(rule.period, Some(Period::Months(_)) | Some(Period::Days(_))) {
+                    out.extend(
+                        self.rule_repricing_dates(spec, report, maturity)?
+                            .into_iter()
+                            .filter(|d| *d < maturity),
+                    );
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        Ok(out)
+    }
+
     fn segment_boundaries(&self, spec: &RateSpec, start: Date, end: Date) -> Result<Vec<Date>> {
         let mut b: Vec<Date> = spec
             .repricing_dates
@@ -243,6 +275,8 @@ mod tests {
             principal_payments: Vec::new(),
             product: None,
             behavior_model: None,
+            prepayment: None,
+            warnings: Vec::new(),
         }
     }
 

@@ -120,7 +120,11 @@ pub struct RejectedDto {
 
 impl From<&RejectedRow> for RejectedDto {
     fn from(r: &RejectedRow) -> Self {
-        Self { index: r.line, deal_id: r.deal_id, error: r.error.clone() }
+        Self {
+            index: r.line,
+            deal_id: r.deal_id,
+            error: r.error.clone(),
+        }
     }
 }
 
@@ -132,7 +136,10 @@ pub struct DealErrorDto {
 
 impl From<&DealError> for DealErrorDto {
     fn from(e: &DealError) -> Self {
-        Self { deal_id: e.deal_id, error: e.error.clone() }
+        Self {
+            deal_id: e.deal_id,
+            error: e.error.clone(),
+        }
     }
 }
 
@@ -150,21 +157,26 @@ pub struct DealValuesDto {
     pub npv: Vec<BTreeMap<String, f64>>,
 }
 
-fn blocking<T: Send + 'static>(
+async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> std::result::Result<T, ApiError> + Send + 'static,
-) -> impl std::future::Future<Output = std::result::Result<T, ApiError>> {
-    async move {
-        tokio::task::spawn_blocking(f)
-            .await
-            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e.to_string()))?
-    }
+) -> std::result::Result<T, ApiError> {
+    tokio::task::spawn_blocking(f).await.map_err(|e| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            e.to_string(),
+        )
+    })?
 }
 
 fn find(state: &AppState, id: &str) -> std::result::Result<Arc<Portfolio>, ApiError> {
-    state
-        .portfolios
-        .get(id)
-        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "not_found", format!("portfolio {id} not found")))
+    state.portfolios.get(id).ok_or_else(|| {
+        ApiError(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            format!("portfolio {id} not found"),
+        )
+    })
 }
 
 pub async fn create(
@@ -173,7 +185,9 @@ pub async fn create(
 ) -> std::result::Result<impl IntoResponse, ApiError> {
     let req = body.map(|Json(b)| b).unwrap_or_default();
     let indicators = merged_indicators(&state, &req.indicators)?;
-    let cfg = CalcConfig { act_act_as_365: req.act_act_as_365 };
+    let cfg = CalcConfig {
+        act_act_as_365: req.act_act_as_365,
+    };
     let p = state.portfolios.create(cfg, indicators, state.threads);
     Ok((StatusCode::CREATED, Json(serde_json::json!({"id": p.id}))))
 }
@@ -183,7 +197,9 @@ pub async fn info(
     Path(id): Path<String>,
 ) -> std::result::Result<Json<Value>, ApiError> {
     let p = find(&state, &id)?;
-    Ok(Json(serde_json::json!({"id": p.id, "deals": p.deal_count(), "sealed": p.is_sealed()})))
+    Ok(Json(
+        serde_json::json!({"id": p.id, "deals": p.deal_count(), "sealed": p.is_sealed()}),
+    ))
 }
 
 pub async fn remove(State(state): State<AppState>, Path(id): Path<String>) -> StatusCode {
@@ -202,7 +218,11 @@ pub async fn upload(
     let p = find(&state, &id)?;
     blocking(move || {
         let (columns, rows) = records_to_table(&req.deals);
-        let currency = req.currency.as_deref().map(str::trim).filter(|c| !c.is_empty());
+        let currency = req
+            .currency
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty());
         let batch = parse_deal_batch(&columns, &rows, currency, p.threads()).map_err(invalid)?;
         let r = p.upload(batch).map_err(conflict)?;
         Ok(Json(serde_json::json!({
@@ -211,6 +231,8 @@ pub async fn upload(
             "rejected_total": r.rejected_total,
             "rejected": r.rejected.iter().map(RejectedDto::from).collect::<Vec<_>>(),
             "total": r.total,
+            "warnings": r.warnings,
+            "warnings_total": r.warnings_total,
         })))
     })
     .await
@@ -243,6 +265,8 @@ pub async fn seal(
             "rejected_total": r.rejected_total,
             "rejected": r.rejected.iter().map(RejectedDto::from).collect::<Vec<_>>(),
             "elapsed_ms": r.elapsed.as_secs_f64() * 1e3,
+            "warnings": r.warnings,
+            "warnings_total": r.warnings_total,
         })))
     })
     .await
@@ -250,7 +274,9 @@ pub async fn seal(
 
 fn scenario_list(req: &PortfolioValuationRequest) -> Vec<String> {
     match &req.scenarios {
-        Some(list) if !list.is_empty() => list.iter().map(|s| s.trim().to_ascii_uppercase()).collect(),
+        Some(list) if !list.is_empty() => {
+            list.iter().map(|s| s.trim().to_ascii_uppercase()).collect()
+        }
         _ => {
             let mut seen: Vec<String> = Vec::new();
             for c in req.curve_sets.iter().flat_map(|s| &s.curves) {
@@ -282,9 +308,19 @@ fn build_query(p: &Portfolio, req: PortfolioValuationRequest) -> Result<Valuatio
             let points = c
                 .points
                 .iter()
-                .map(|x| CurvePoint { tenor_days: x.tenor_days, zero_rate: x.zero_rate_percent / 100.0 })
+                .map(|x| CurvePoint {
+                    tenor_days: x.tenor_days,
+                    zero_rate: x.zero_rate_percent / 100.0,
+                })
                 .collect();
-            curves.push(ZeroCurve::new_named(CURVE_TYPE, as_of, &c.currency, &c.scenario, points, compounding)?);
+            curves.push(ZeroCurve::new_named(
+                CURVE_TYPE,
+                as_of,
+                &c.currency,
+                &c.scenario,
+                points,
+                compounding,
+            )?);
         }
         sets.push(CurveSetTables::new(set.name, curves, &scenarios, max_days)?);
     }
@@ -308,12 +344,20 @@ pub async fn valuations(
         let q = build_query(&p, req).map_err(invalid)?;
         let out = p.value(&q).map_err(invalid)?;
         let scen = &q.scenarios;
-        let as_map = |v: &[f64]| scen.iter().cloned().zip(v.iter().copied()).collect::<BTreeMap<_, _>>();
+        let as_map = |v: &[f64]| {
+            scen.iter()
+                .cloned()
+                .zip(v.iter().copied())
+                .collect::<BTreeMap<_, _>>()
+        };
         let sets: Vec<SetTotalsDto> = q
             .sets
             .iter()
             .zip(&out.totals)
-            .map(|(s, t)| SetTotalsDto { name: s.name.clone(), npv: as_map(t) })
+            .map(|(s, t)| SetTotalsDto {
+                name: s.name.clone(),
+                npv: as_map(t),
+            })
             .collect();
         let deals: Vec<DealValuesDto> = out
             .deals
