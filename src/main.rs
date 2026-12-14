@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 const USAGE: &str = "\
-cfcalc — расчёт и дисконтирование денежных потоков
+cfcalc – расчёт и дисконтирование денежных потоков
 
 Использование:
   cfcalc (--discount-curve FILE | --curve-db FILE) [--deals FILE]
@@ -34,7 +34,7 @@ cfcalc — расчёт и дисконтирование денежных по�
   --deal-id LIST        считать только эти сделки
   --out FILE            CSV с потоками (по умолчанию stdout)
   --summary FILE        CSV с итогами по сделкам
-  --threads N           число потоков (по умолчанию — все ядра)
+  --threads N           число потоков (по умолчанию – все ядра)
   --chunk-size N        сделок в одном чанке (по умолчанию 10000)
   --act-act-as-365      считать ACT/ACT как ACT/365 (как в эталонном Excel)
 ";

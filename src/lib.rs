@@ -1,10 +1,10 @@
 //! cashflow-rs: IRRBB cash-flow calculator.
 //!
 //! Layers (dependencies point inwards):
-//! - `domain`         — deal model, schedules, rates, curves, discounting (pure);
-//! - `application`    — use cases and the ports they need;
-//! - `infrastructure` — CSV/SQLite adapters;
-//! - `interfaces`     — delivery: HTTP API (axum). The CLI lives in `src/main.rs`.
+//! - `domain`         – deal model, schedules, rates, curves, discounting (pure);
+//! - `application`    – use cases and the ports they need;
+//! - `infrastructure` – CSV/SQLite adapters;
+//! - `interfaces`     – delivery: HTTP API (axum). The CLI lives in `src/main.rs`.
 
 pub mod application;
 pub mod domain;
