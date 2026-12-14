@@ -113,6 +113,8 @@ pub struct CashflowDto {
 pub struct DealScenarioDto {
     pub scenario: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub delta_npv: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<SummaryDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -130,6 +132,10 @@ pub struct DealDto {
 #[derive(Debug, Serialize)]
 pub struct ScenarioTotalDto {
     pub scenario: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delta_npv: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delta_npv_deals: Option<usize>,
     pub total: SummaryDto,
     pub ok: usize,
     pub failed: usize,
@@ -139,6 +145,8 @@ impl From<&ScenarioTotal> for ScenarioTotalDto {
     fn from(t: &ScenarioTotal) -> Self {
         Self {
             scenario: t.scenario.clone(),
+            delta_npv: None,
+            delta_npv_deals: None,
             total: (&t.total).into(),
             ok: t.ok,
             failed: t.failed,
@@ -157,6 +165,12 @@ pub struct ValuationResponse {
 }
 
 pub fn deal_dto(v: &DealValuation, scenarios: &[String], include_cashflows: bool) -> DealDto {
+    let base_npv = scenarios
+        .iter()
+        .position(|name| name == "BASE")
+        .and_then(|i| v.scenarios.get(i))
+        .and_then(|r| r.as_ref().ok())
+        .map(|d| d.summary.npv);
     DealDto {
         deal_id: v.deal_id,
         warnings: v.warnings.clone(),
@@ -168,6 +182,7 @@ pub fn deal_dto(v: &DealValuation, scenarios: &[String], include_cashflows: bool
                 Ok(d) => DealScenarioDto {
                     scenario: name.clone(),
                     summary: Some((&d.summary).into()),
+                    delta_npv: base_npv.map(|base| d.summary.npv - base),
                     error: None,
                     cashflows: include_cashflows.then(|| {
                         d.cashflows
@@ -194,6 +209,7 @@ pub fn deal_dto(v: &DealValuation, scenarios: &[String], include_cashflows: bool
                 Err(e) => DealScenarioDto {
                     scenario: name.clone(),
                     summary: None,
+                    delta_npv: None,
                     error: Some(e.to_string()),
                     cashflows: None,
                 },

@@ -490,7 +490,7 @@ fn zero_principal_does_not_discard_unpaid_interest() {
 
 #[test]
 fn explicit_amounts_scale_proportionally_in_reduce_payment_mode() {
-    let mut x = deal(Discriminator::Simple, 3);
+    let mut x = deal(Discriminator::Rgm, 3);
     x.principal_payments = vec![
         PrincipalPayment {
             date: d("2024-02-01"),
@@ -614,4 +614,28 @@ fn final_stub_comparison_restores_the_contractual_day_after_february() {
             .unwrap(),
         vec![d("2024-03-29")]
     );
+}
+
+#[test]
+fn simple_ignores_prepayment_without_changing_explicit_principal_payments() {
+    let mut x = deal(Discriminator::Simple, 3);
+    x.principal_payments = vec![
+        PrincipalPayment {
+            date: d("2024-02-01"),
+            amount: 200.0,
+        },
+        PrincipalPayment {
+            date: d("2024-03-01"),
+            amount: 300.0,
+        },
+    ];
+    let without_prepayment = flows(&x);
+    prepay(&mut x, 0.02, PrepaymentMode::ReduceTerm);
+    let result = calculate_deal(&x, &IndicatorHistory::new(), &CalcConfig::default()).unwrap();
+    assert_eq!(result.cashflows, without_prepayment);
+    assert_eq!(result.summary.prepayment, 0.0);
+    assert!(result
+        .warnings
+        .iter()
+        .any(|w| w.code == "simple_prepayment_ignored"));
 }

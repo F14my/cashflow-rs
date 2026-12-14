@@ -1,5 +1,6 @@
 use super::dto::{
-    deal_dto, records_to_table, ErrorDto, IndicatorDto, ValuationRequest, ValuationResponse,
+    deal_dto, records_to_table, ErrorDto, IndicatorDto, ScenarioTotalDto, ValuationRequest,
+    ValuationResponse,
 };
 use super::portfolio;
 use crate::application::portfolio::PortfolioStore;
@@ -173,8 +174,32 @@ fn value(
     for total in &mut totals {
         total.failed += rejected.len();
     }
+    let base = scenarios.iter().position(|name| name == "BASE");
+    let scenarios_out = totals
+        .iter()
+        .enumerate()
+        .map(|(i, total)| {
+            let mut row = ScenarioTotalDto::from(total);
+            if let Some(base) = base {
+                // Scenario totals can include different successful deals. Compare matched deals only.
+                let (n, delta) = valuations
+                    .iter()
+                    .filter_map(|deal| {
+                        let b = deal.scenarios[base].as_ref().ok()?;
+                        let s = deal.scenarios[i].as_ref().ok()?;
+                        Some(s.summary.npv - b.summary.npv)
+                    })
+                    .fold((0, 0.0), |(n, sum), delta| (n + 1, sum + delta));
+                if n > 0 {
+                    row.delta_npv = Some(delta);
+                    row.delta_npv_deals = Some(n);
+                }
+            }
+            row
+        })
+        .collect();
     Ok(ValuationResponse {
-        scenarios: totals.iter().map(Into::into).collect(),
+        scenarios: scenarios_out,
         deals: valuations
             .iter()
             .map(|v| deal_dto(v, &scenarios, req.include_cashflows))

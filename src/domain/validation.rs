@@ -1,6 +1,15 @@
 use crate::domain::dates::Period;
 use crate::domain::error::{bail, Result};
-use crate::domain::model::{CalculationWarning, Deal, RateSpec, RateType};
+use crate::domain::model::{CalculationWarning, Deal, Discriminator, RateSpec, RateType};
+
+pub(crate) fn simple_prepayment_warning() -> CalculationWarning {
+    CalculationWarning {
+        code: "simple_prepayment_ignored".into(),
+        field: "prepayment".into(),
+        message: "SIMPLE does not support behavioral prepayment in this sprint; settings ignored"
+            .into(),
+    }
+}
 
 pub fn normalize_deal(deal: &Deal) -> Result<Deal> {
     let mut deal = deal.clone();
@@ -44,6 +53,13 @@ pub fn normalize_deal(deal: &Deal) -> Result<Deal> {
         .any(|d| *d > deal.maturity_date)
     {
         bail!("interest payment is after maturity");
+    }
+    if deal.discriminator == Discriminator::Simple
+        && (deal.behavior_model.is_some() || deal.prepayment.is_some())
+    {
+        deal.warnings.push(simple_prepayment_warning());
+        deal.behavior_model = None;
+        deal.prepayment = None;
     }
     if deal.behavior_model.is_some() && deal.prepayment.is_none() {
         bail!("behavior_model_cd requires prepayment_rate_monthly and prepayment_mode (or prepayment_models)");

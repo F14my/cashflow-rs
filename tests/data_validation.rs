@@ -21,12 +21,23 @@ fn table(path: &str) -> (Vec<String>, Vec<Vec<String>>) {
 }
 
 #[test]
-fn original_data_has_28_complete_deals_and_27_missing_prepayment_settings() {
+fn original_data_accepts_simple_without_behavioral_prepayment_and_rejects_20_incomplete_deals() {
     let (cols, rows) = table("data/deals.csv");
     assert_eq!(rows.len(), 55);
     let batch = parse_deal_batch(&cols, &rows, None, 4).unwrap();
-    assert_eq!(batch.deals.len(), 28);
-    assert_eq!(batch.rejected.len(), 27);
+    assert_eq!(batch.deals.len(), 35);
+    assert_eq!(batch.rejected.len(), 20);
+    assert_eq!(
+        batch
+            .deals
+            .iter()
+            .filter(|x| x
+                .warnings
+                .iter()
+                .any(|w| w.code == "simple_prepayment_ignored"))
+            .count(),
+        7
+    );
     assert!(batch
         .rejected
         .iter()
@@ -42,7 +53,7 @@ fn original_data_has_28_complete_deals_and_27_missing_prepayment_settings() {
 fn configured_data_calculates_all_55_deals_and_conserves_principal() {
     let all = parse_deals(Path::new("data/prepayments_deals.csv")).unwrap();
     assert_eq!(all.len(), 55);
-    assert_eq!(all.iter().filter(|x| x.prepayment.is_some()).count(), 27);
+    assert_eq!(all.iter().filter(|x| x.prepayment.is_some()).count(), 20);
     let mut ind = IndicatorHistory::new();
     load_indicator_csv(&mut ind, "CBKEY1M", Path::new("data/cbkey1m.csv")).unwrap();
     let mut prepaid = 0;

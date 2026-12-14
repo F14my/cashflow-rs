@@ -147,6 +147,8 @@ impl From<&DealError> for DealErrorDto {
 pub struct SetTotalsDto {
     pub name: String,
     pub npv: BTreeMap<String, f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delta_npv: Option<BTreeMap<String, f64>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -155,6 +157,8 @@ pub struct DealValuesDto {
     pub outstanding: f64,
     /// One map per curve set (only the first set unless `only_ids` was used).
     pub npv: Vec<BTreeMap<String, f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delta_npv: Option<Vec<BTreeMap<String, f64>>>,
 }
 
 async fn blocking<T: Send + 'static>(
@@ -350,6 +354,13 @@ pub async fn valuations(
                 .zip(v.iter().copied())
                 .collect::<BTreeMap<_, _>>()
         };
+        let base = scen.iter().position(|name| name == "BASE");
+        let delta_map = |values: &[f64], base: usize| {
+            scen.iter()
+                .cloned()
+                .zip(values.iter().map(|npv| npv - values[base]))
+                .collect::<BTreeMap<_, _>>()
+        };
         let sets: Vec<SetTotalsDto> = q
             .sets
             .iter()
@@ -357,6 +368,7 @@ pub async fn valuations(
             .map(|(s, t)| SetTotalsDto {
                 name: s.name.clone(),
                 npv: as_map(t),
+                delta_npv: base.filter(|_| out.valued > 0).map(|i| delta_map(t, i)),
             })
             .collect();
         let deals: Vec<DealValuesDto> = out
@@ -366,6 +378,7 @@ pub async fn valuations(
                 deal_id: d.deal_id,
                 outstanding: d.outstanding,
                 npv: d.npv.iter().map(|v| as_map(v)).collect(),
+                delta_npv: base.map(|i| d.npv.iter().map(|v| delta_map(v, i)).collect()),
             })
             .collect();
         Ok(Json(serde_json::json!({

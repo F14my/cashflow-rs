@@ -134,9 +134,9 @@ fn original_data_is_rejected_consistently_by_both_http_paths() {
         {"scenario":"BASE","curve_date":"2022-08-31","currency":"USD","points":[{"tenor_days":365,"zero_rate_percent":4.0}]}
     ]}));
     assert_eq!(status, 200, "{response}");
-    assert_eq!(response["rejected_total"], 27);
-    assert_eq!(response["scenarios"][0]["failed"], 27);
-    assert_eq!(response["deals"].as_array().unwrap().len(), 28);
+    assert_eq!(response["rejected_total"], 20);
+    assert_eq!(response["scenarios"][0]["failed"], 20);
+    assert_eq!(response["deals"].as_array().unwrap().len(), 35);
     let (_, created) = server.request("POST", "/api/v1/portfolios", json!({}));
     let id = created["id"].as_str().unwrap();
     let (status, upload) = server.request(
@@ -145,8 +145,8 @@ fn original_data_is_rejected_consistently_by_both_http_paths() {
         json!({"deals":all}),
     );
     assert_eq!(status, 200);
-    assert_eq!(upload["accepted"], 28);
-    assert_eq!(upload["rejected_total"], 27);
+    assert_eq!(upload["accepted"], 35);
+    assert_eq!(upload["rejected_total"], 20);
 }
 
 #[test]
@@ -208,4 +208,82 @@ fn cli_finishes_valid_rows_after_a_bad_row_and_exports_new_components() {
     let text = std::fs::read_to_string(flows).unwrap();
     assert!(text.contains("PREPAYMENT"));
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn delta_npv_uses_base_by_name_and_only_compares_matched_deals() {
+    let server = Server::start();
+    let a = records("data/prepayments_deals.csv")[0].clone();
+    let mut usd = a.clone();
+    usd["deal_id"] = json!(999);
+    usd["currency_id"] = json!("USD");
+    let base_rub = curves()[0].clone();
+    let mut base_usd = base_rub.clone();
+    base_usd["currency"] = json!("USD");
+    let mut up = base_rub.clone();
+    up["scenario"] = json!("UP");
+    up["points"][0]["zero_rate_percent"] = json!(11.0);
+
+    let (status, response) = server.request(
+        "POST",
+        "/api/v1/valuations",
+        json!({
+            "deals":[a.clone(),usd], "curves":[up,base_rub,base_usd], "scenarios":["UP","BASE"]
+        }),
+    );
+    assert_eq!(status, 200, "{response}");
+    let row = &response["scenarios"][0];
+    let deal = &response["deals"][0]["scenarios"];
+    let difference =
+        deal[0]["summary"]["npv"].as_f64().unwrap() - deal[1]["summary"]["npv"].as_f64().unwrap();
+    assert!(difference < 0.0);
+    assert!((row["delta_npv"].as_f64().unwrap() - difference).abs() < 1e-8);
+    assert_eq!(row["delta_npv_deals"], 1);
+    assert_eq!(response["scenarios"][1]["ok"], 2);
+    assert_eq!(response["scenarios"][1]["delta_npv"], 0.0);
+    assert!(response["deals"][1]["scenarios"][0]
+        .get("delta_npv")
+        .is_none());
+
+    let (status, no_base) = server.request(
+        "POST",
+        "/api/v1/valuations",
+        json!({
+            "deals":[a.clone()], "curves":[up], "scenarios":["UP"]
+        }),
+    );
+    assert_eq!(status, 200, "{no_base}");
+    assert!(no_base["scenarios"][0].get("delta_npv").is_none());
+    assert!(no_base["deals"][0]["scenarios"][0]
+        .get("delta_npv")
+        .is_none());
+
+    let (_, created) = server.request("POST", "/api/v1/portfolios", json!({}));
+    let id = created["id"].as_str().unwrap();
+    assert_eq!(
+        server
+            .request(
+                "POST",
+                &format!("/api/v1/portfolios/{id}/deals"),
+                json!({"deals":[a]})
+            )
+            .0,
+        200
+    );
+    assert_eq!(
+        server
+            .request("POST", &format!("/api/v1/portfolios/{id}/seal"), json!({}))
+            .0,
+        200
+    );
+    let mut base_set = base_rub.clone();
+    let mut up_set = up.clone();
+    base_set.as_object_mut().unwrap().remove("curve_date");
+    up_set.as_object_mut().unwrap().remove("curve_date");
+    let (status, valued) = server.request("POST", &format!("/api/v1/portfolios/{id}/valuations"),
+        json!({"as_of":"2022-08-31","curve_sets":[{"name":"test","curves":[up_set,base_set]}], "scenarios":["UP","BASE"]}));
+    assert_eq!(status, 200, "{valued}");
+    let set = &valued["sets"][0];
+    assert!((set["delta_npv"]["UP"].as_f64().unwrap() - difference).abs() < 1e-8);
+    assert_eq!(set["delta_npv"]["BASE"], 0.0);
 }

@@ -239,13 +239,31 @@ fn to_deal(r: &DealRow) -> Result<Deal> {
             bail!("report_dttm and deal_report_dttm differ: {report_date} != {drd}");
         }
     }
+    let discriminator = Discriminator::parse(&r.discriminator)?;
+    let has_prepayment = non_empty(&r.behavior_model_cd).is_some()
+        || non_empty(&r.prepayment_models).is_some()
+        || r.prepayment_rate_monthly.is_some()
+        || non_empty(&r.prepayment_mode).is_some();
+    let (behavior_model, prepayment, warnings) = if discriminator == Discriminator::Simple {
+        let warnings = has_prepayment
+            .then(crate::domain::validation::simple_prepayment_warning)
+            .into_iter()
+            .collect();
+        (None, None, warnings)
+    } else {
+        (
+            non_empty(&r.behavior_model_cd).map(String::from),
+            prepayment_config(r)?,
+            Vec::new(),
+        )
+    };
     let deal = Deal {
         deal_id: r.deal_id,
         deal_date: req_date(&r.deal_dttm, "deal_dttm")?,
         report_date,
         maturity_date: req_date(&r.maturity_dttm, "maturity_dttm")?,
         currency: r.currency_id.trim().to_string(),
-        discriminator: Discriminator::parse(&r.discriminator)?,
+        discriminator,
         start_principal: r.start_principal_amt,
         outstanding_principal: r.current_principal_amt,
         accrued_interest: r.accrued_interest,
@@ -266,9 +284,9 @@ fn to_deal(r: &DealRow) -> Result<Deal> {
             .map(|(date, amount)| PrincipalPayment { date, amount })
             .collect(),
         product: non_empty(&r.product).map(String::from),
-        behavior_model: non_empty(&r.behavior_model_cd).map(String::from),
-        prepayment: prepayment_config(r)?,
-        warnings: Vec::new(),
+        behavior_model,
+        prepayment,
+        warnings,
     };
     crate::domain::validation::normalize_deal(&deal)
 }
