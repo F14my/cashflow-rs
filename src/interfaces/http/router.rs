@@ -214,7 +214,7 @@ fn value(
     })
 }
 
-/// Server indicator histories with the request's series merged over them.
+/// Overlay observations and dated forecasts independently for this request.
 pub fn merged_indicators(
     state: &AppState,
     extra: &[IndicatorDto],
@@ -230,7 +230,14 @@ pub fn merged_indicators(
             .map(|p| Ok((parse_date(&p.effective_date)?, p.rate_percent / 100.0)))
             .collect::<Result<Vec<_>>>()
             .map_err(invalid)?;
-        merged.insert(&ind.code, points).map_err(invalid)?;
+        if let Some(date) = &ind.forecast_as_of {
+            let as_of = parse_date(date).map_err(invalid)?;
+            merged
+                .insert_forecast(&ind.code, as_of, points)
+                .map_err(invalid)?;
+        } else {
+            merged.insert(&ind.code, points).map_err(invalid)?;
+        }
     }
     Ok(Arc::new(merged))
 }

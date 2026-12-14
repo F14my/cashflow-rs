@@ -287,3 +287,93 @@ fn delta_npv_uses_base_by_name_and_only_compares_matched_deals() {
     assert!((set["delta_npv"]["UP"].as_f64().unwrap() - difference).abs() < 1e-8);
     assert_eq!(set["delta_npv"]["BASE"], 0.0);
 }
+
+#[test]
+fn cli_and_both_http_paths_use_the_same_dated_forecast() {
+    let dir = std::env::temp_dir().join(format!("cashflow-forecast-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = dir.join("deals.csv");
+    let forecast = dir.join("rates.csv");
+    std::fs::write(&input, concat!(
+        "deal_id;discriminator;currency_id;deal_dttm;report_dttm;maturity_dttm;current_principal_amt;",
+        "rate_type_cd;day_convention_cd;interest_rate;base_indicator;coeff_index;current_period_interest_rate;",
+        "current_period_base_indicator_rate;repricing_dttm_schedule;accrued_interest\n",
+        "100;SIMPLE;RUB;2022-08-01;2022-08-31;2022-09-30;36500;FLOAT;ACT/365;0.02;CBKEY1M;0.5;",
+        "0.03;0.02;2022-09-15;0\n"
+    )).unwrap();
+    std::fs::write(
+        &forecast,
+        concat!(
+            "forecast_as_of;effective_date;rate_percent\n",
+            "2022-08-31;2022-09-15;10\n",
+            "2022-09-01;2022-09-15;50\n"
+        ),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_cfcalc"))
+        .arg("--deals")
+        .arg(&input)
+        .args([
+            "--discount-curve",
+            "data/demo_curves.csv",
+            "--repricing-rates",
+            "--forecast",
+        ])
+        .arg(format!("CBKEY1M={}", forecast.display()))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut csv = csv::ReaderBuilder::new()
+        .delimiter(b';')
+        .from_reader(output.stdout.as_slice());
+    let flows = csv
+        .deserialize::<std::collections::HashMap<String, String>>()
+        .map(|r| r.unwrap())
+        .collect::<Vec<_>>();
+    let flow = |kind: &str| flows.iter().find(|r| r["event_type"] == kind).unwrap();
+    // 15 days at 3% + 2%, then 15 days at 2% + 0.5 * 10%.
+    assert_eq!(flow("INTEREST")["interest_cf"], "180.00");
+    assert!((flow("REPRICING")["repricing_rate"].parse::<f64>().unwrap() - 0.07).abs() < 1e-10);
+    let deals = records(input.to_str().unwrap());
+    std::fs::remove_file(input).unwrap();
+    std::fs::remove_file(forecast).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+
+    let server = Server::start();
+    let indicators = json!([{"code":"CBKEY1M","forecast_as_of":"2022-08-31",
+        "points":[{"effective_date":"2022-09-15","rate_percent":10.0}]}]);
+    let (status, response) = server.request(
+        "POST",
+        "/api/v1/valuations",
+        json!({"deals":deals,"curves":curves(),"indicators":indicators}),
+    );
+    assert_eq!(status, 200, "{response}");
+    let total = &response["scenarios"][0]["total"];
+    assert!((total["main_interest"].as_f64().unwrap() - 180.0).abs() < 1e-8);
+    let (status, created) = server.request(
+        "POST",
+        "/api/v1/portfolios",
+        json!({"indicators":indicators}),
+    );
+    assert_eq!(status, 201, "{created}");
+    let path = format!("/api/v1/portfolios/{}", created["id"].as_str().unwrap());
+    assert_eq!(
+        server
+            .request("POST", &format!("{path}/deals"), json!({"deals":deals}))
+            .0,
+        200
+    );
+    assert_eq!(
+        server.request("POST", &format!("{path}/seal"), json!({})).0,
+        200
+    );
+    let (status, result) = server.request("POST", &format!("{path}/valuations"),
+        json!({"as_of":"2022-08-31","curve_sets":[{"name":"test","curves":[{"scenario":"BASE","currency":"RUB","points":[{"tenor_days":365,"zero_rate_percent":8.0}]}]}]}));
+    assert_eq!(status, 200, "{result}");
+    let npv = result["sets"][0]["npv"]["BASE"].as_f64().unwrap();
+    assert!((npv - total["npv"].as_f64().unwrap()).abs() < 1e-8);
+}

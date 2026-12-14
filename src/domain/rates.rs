@@ -173,40 +173,54 @@ impl<'a> RateEngine<'a> {
         Ok(Some(latest.rate))
     }
 
-    pub fn annual_rate_on(&self, spec: &RateSpec, eff: Date) -> Result<f64> {
-        if let Some(r) = self.scheduled_rate_on(spec, eff)? {
-            return Ok(Self::apply_limits(spec, r));
+    /// Use the snapshot coupon only for the reset interval that contains it.
+    fn opening_rate(
+        &self,
+        spec: &RateSpec,
+        effective: Date,
+        reset: Option<Date>,
+    ) -> Result<Option<f64>> {
+        let Some((as_of, rate)) = spec.opening_rate else {
+            return Ok(None);
+        };
+        if reset.is_some_and(|date| date > as_of)
+            || (effective < as_of && reset != self.latest_repricing_date(spec, as_of)?)
+        {
+            return Ok(None);
         }
-        match spec.rate_type {
-            RateType::Fixed => Ok(Self::apply_limits(spec, spec.interest_rate)),
-            RateType::Float => {
-                let repricing = self.latest_repricing_date(spec, eff)?;
-                if let Some((as_of, rate)) = spec.opening_rate {
-                    let opening_fixing = self.latest_repricing_date(spec, as_of)?;
-                    if (eff >= as_of || repricing == opening_fixing)
-                        && !repricing.is_some_and(|date| date > as_of)
-                    {
-                        return Ok(Self::apply_limits(spec, rate));
-                    }
-                }
-                let indicator_value = if let Some(code) = &spec.indicator {
-                    let mut fixing = repricing.unwrap_or(eff);
-                    if let Some(lag) = spec.indicator_lag {
-                        fixing = lag.apply(fixing);
-                    }
-                    self.indicators.rate(code, fixing, self.deal.report_date)?
-                } else if let Some(v) = spec.indicator_rate {
-                    v
-                } else {
-                    bail!("FLOAT rate has neither an indicator nor base_indicator_rate")
-                };
-                let coef = spec.coefficient.unwrap_or(1.0);
-                Ok(Self::apply_limits(
-                    spec,
-                    spec.interest_rate + coef * indicator_value,
-                ))
+        Ok(Some(rate))
+    }
+
+    fn indexed_rate(&self, spec: &RateSpec, effective: Date, reset: Option<Date>) -> Result<f64> {
+        let index = if let Some(code) = &spec.indicator {
+            let date = reset.unwrap_or(effective);
+            let mut fixing = spec.indicator_lag.map_or(date, |lag| lag.apply(date));
+            // An unrelated payment must not trigger a forecast fixing.
+            if reset.is_none() {
+                fixing = fixing.min(self.deal.report_date);
             }
-        }
+            self.indicators.rate(code, fixing, self.deal.report_date)?
+        } else if let Some(value) = spec.indicator_rate {
+            value
+        } else {
+            bail!("FLOAT rate has neither an indicator nor base_indicator_rate")
+        };
+        Ok(spec.interest_rate + spec.coefficient.unwrap_or(1.0) * index)
+    }
+
+    pub fn annual_rate_on(&self, spec: &RateSpec, eff: Date) -> Result<f64> {
+        let rate = if let Some(contractual) = self.scheduled_rate_on(spec, eff)? {
+            contractual
+        } else if spec.rate_type == RateType::Fixed {
+            spec.interest_rate
+        } else {
+            let reset = self.latest_repricing_date(spec, eff)?;
+            match self.opening_rate(spec, eff, reset)? {
+                Some(rate) => rate,
+                None => self.indexed_rate(spec, eff, reset)?,
+            }
+        };
+        Ok(Self::apply_limits(spec, rate))
     }
 
     pub fn period_rate(&self, spec: &RateSpec, start: Date, end: Date) -> Result<f64> {

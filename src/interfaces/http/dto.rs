@@ -50,6 +50,7 @@ pub struct CurvePointDto {
 #[serde(deny_unknown_fields)]
 pub struct IndicatorDto {
     pub code: String,
+    pub forecast_as_of: Option<String>,
     pub points: Vec<IndicatorPointDto>,
 }
 
