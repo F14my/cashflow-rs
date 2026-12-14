@@ -1,6 +1,7 @@
 use crate::domain::dates::{parse_date, Date, DayCount, Period, ScheduleRule};
 use crate::domain::error::{bail, Error, Result};
 use crate::domain::model::*;
+use chrono::Datelike;
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::path::Path;
@@ -59,6 +60,12 @@ struct DealRow {
     sub_coeff_index: Option<f64>,
     deal_report_dttm: Option<String>,
     sub_repricing_rule_first_event_flg: Option<u8>,
+    repricing_rule_first_event_flg: Option<u8>,
+    current_period_interest_rate: Option<f64>,
+    current_period_base_indicator_rate: Option<f64>,
+    one_last_payment_flg: Option<u8>,
+    capitalization_flg: Option<u8>,
+    coeff_index: Option<f64>,
     indicator_lag_cd: Option<String>,
     sub_indicator_lag_cd: Option<String>,
 }
@@ -155,9 +162,19 @@ fn main_rate_spec(r: &DealRow) -> Result<RateSpec> {
         )?,
         cap: r.cap_limit_interest_rate,
         floor: r.floor_limit_interest_rate,
-        coefficient: None,
+        coefficient: r.coeff_index,
         indicator_lag: opt(&r.indicator_lag_cd, "indicator_lag_cd", Lag::parse)?,
-        first_repricing_event: None,
+        first_repricing_event: r.repricing_rule_first_event_flg.map(|f| f != 0),
+        opening_rate: match (
+            r.current_period_interest_rate,
+            r.current_period_base_indicator_rate,
+        ) {
+            (None, None) => None,
+            (rate, base) => Some((
+                req_date(&r.report_dttm, "report_dttm")?,
+                rate.unwrap_or(r.interest_rate) + base.unwrap_or(0.0),
+            )),
+        },
     })
 }
 
@@ -193,6 +210,7 @@ fn sub_rate_spec(r: &DealRow) -> Result<Option<RateSpec>> {
         coefficient: r.sub_coeff_index,
         indicator_lag: opt(&r.sub_indicator_lag_cd, "sub_indicator_lag_cd", Lag::parse)?,
         first_repricing_event: r.sub_repricing_rule_first_event_flg.map(|f| f != 0),
+        opening_rate: None,
     }))
 }
 
@@ -257,9 +275,25 @@ fn to_deal(r: &DealRow) -> Result<Deal> {
             Vec::new(),
         )
     };
+    let deal_date = req_date(&r.deal_dttm, "deal_dttm")?;
+    let mut rate_spec = main_rate_spec(r)?;
+    if rate_spec.rate_type == RateType::Float
+        && rate_spec.indicator.is_some()
+        && non_empty(&r.sub_rate_type_cd).is_none()
+        && rate_spec.repricing_rule.is_none()
+        && rate_spec.repricing_dates.is_empty()
+        && rate_spec.rate_schedule.is_empty()
+        && rate_spec.fixed_rate_schedule.is_empty()
+    {
+        rate_spec.repricing_rule = Some(ScheduleRule {
+            start_date: Some(deal_date),
+            period: Some(Period::Months(1)),
+            day_num: Some(deal_date.day() as i32),
+        });
+    }
     let deal = Deal {
         deal_id: r.deal_id,
-        deal_date: req_date(&r.deal_dttm, "deal_dttm")?,
+        deal_date,
         report_date,
         maturity_date: req_date(&r.maturity_dttm, "maturity_dttm")?,
         currency: r.currency_id.trim().to_string(),
@@ -268,7 +302,7 @@ fn to_deal(r: &DealRow) -> Result<Deal> {
         outstanding_principal: r.current_principal_amt,
         accrued_interest: r.accrued_interest,
         day_count: DayCount::parse(&r.day_convention_cd)?,
-        rate_spec: main_rate_spec(r)?,
+        rate_spec,
         sub_rate_spec: sub_rate_spec(r)?,
         principal_rule: schedule_rule(
             &r.regular_payment_rule_start_dttm,
@@ -286,6 +320,8 @@ fn to_deal(r: &DealRow) -> Result<Deal> {
         product: non_empty(&r.product).map(String::from),
         behavior_model,
         prepayment,
+        merge_final_stub: r.one_last_payment_flg != Some(0),
+        capitalize_interest: r.capitalization_flg == Some(1),
         warnings,
     };
     crate::domain::validation::normalize_deal(&deal)

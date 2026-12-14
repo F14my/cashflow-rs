@@ -29,6 +29,7 @@ pub fn rate(value: f64, start: Date) -> RateSpec {
         coefficient: None,
         indicator_lag: None,
         first_repricing_event: None,
+        opening_rate: None,
     }
 }
 pub fn deal(kind: Discriminator, months: i32) -> Deal {
@@ -52,6 +53,8 @@ pub fn deal(kind: Discriminator, months: i32) -> Deal {
         product: Some("mortgage".into()),
         behavior_model: None,
         prepayment: None,
+        merge_final_stub: true,
+        capitalize_interest: false,
         warnings: vec![],
     }
 }

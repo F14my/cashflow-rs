@@ -128,6 +128,7 @@ pub struct RateSpec {
     pub coefficient: Option<f64>,
     pub indicator_lag: Option<Lag>,
     pub first_repricing_event: Option<bool>,
+    pub opening_rate: Option<(Date, f64)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -150,6 +151,8 @@ pub struct Deal {
     pub product: Option<String>,
     pub behavior_model: Option<String>,
     pub prepayment: Option<crate::domain::prepayment::PrepaymentConfig>,
+    pub merge_final_stub: bool,
+    pub capitalize_interest: bool,
     pub warnings: Vec<CalculationWarning>,
 }
 

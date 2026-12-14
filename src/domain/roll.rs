@@ -89,6 +89,7 @@ mod tests {
                 coefficient: None,
                 indicator_lag: None,
                 first_repricing_event: None,
+                opening_rate: None,
             },
             sub_rate_spec: None,
             principal_rule: None,
@@ -97,6 +98,8 @@ mod tests {
             product: None,
             behavior_model: None,
             prepayment: None,
+            merge_final_stub: true,
+            capitalize_interest: false,
             warnings: Vec::new(),
         }
     }

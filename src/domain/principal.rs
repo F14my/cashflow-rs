@@ -16,9 +16,12 @@ fn direction(v: f64) -> f64 {
 
 pub fn principal_payment_dates(deal: &Deal) -> Result<Vec<Date>> {
     match &deal.principal_rule {
-        Some(rule) if rule.period.is_some() => {
-            rule.schedule(deal.report_date, deal.maturity_date, true)
-        }
+        Some(rule) if rule.period.is_some() => rule.payment_dates(
+            deal.report_date,
+            deal.maturity_date,
+            true,
+            deal.merge_final_stub,
+        ),
         _ => Ok(if deal.maturity_date > deal.report_date {
             vec![deal.maturity_date]
         } else {

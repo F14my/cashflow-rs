@@ -31,6 +31,44 @@ pub fn normalize_deal(deal: &Deal) -> Result<Deal> {
             finite(name, value)?;
         }
     }
+    for (field, rule) in [
+        ("regular_payment_rule_day_num", &mut deal.principal_rule),
+        (
+            "interest_payment_rule_day_num",
+            &mut deal.rate_spec.payment_rule,
+        ),
+        ("repricing_rule_day_num", &mut deal.rate_spec.repricing_rule),
+    ] {
+        normalize_daily_rule(rule, field, &mut deal.warnings);
+    }
+    if let Some(sub) = &mut deal.sub_rate_spec {
+        normalize_daily_rule(
+            &mut sub.payment_rule,
+            "sub_payment_rule_day_num",
+            &mut deal.warnings,
+        );
+        normalize_daily_rule(
+            &mut sub.repricing_rule,
+            "sub_repricing_rule_day_num",
+            &mut deal.warnings,
+        );
+        if matches!((sub.floor, sub.cap), (Some(f), Some(c)) if f.is_finite() && c.is_finite() && f > c)
+        {
+            deal.warnings.push(CalculationWarning {
+                code: "subsidy_limits_reset".into(),
+                field: "sub_floor_limit_interest_rate,sub_cap_limit_interest_rate".into(),
+                message: format!(
+                    "contradictory subsidy limits: floor {:?}, cap {:?}; both replaced with null",
+                    sub.floor, sub.cap
+                ),
+            });
+            sub.floor = None;
+            sub.cap = None;
+        }
+    }
+    if deal.capitalize_interest && deal.discriminator != Discriminator::Simple {
+        bail!("interest capitalization requires a SIMPLE deal; annuity and regular amortization with capitalization are not supported");
+    }
     validate_rate(&deal.rate_spec)?;
     if let Some(sub) = &deal.sub_rate_spec {
         validate_rate(sub)?;
@@ -146,6 +184,24 @@ fn finite(name: &str, value: f64) -> Result<()> {
     Ok(())
 }
 
+fn normalize_daily_rule(
+    rule: &mut Option<crate::domain::dates::ScheduleRule>,
+    field: &str,
+    warnings: &mut Vec<CalculationWarning>,
+) {
+    if let Some(rule) = rule {
+        if matches!(rule.period, Some(Period::Days(_))) {
+            if let Some(day) = rule.day_num.take() {
+                warnings.push(CalculationWarning {
+                    code: "daily_rule_day_reset".into(),
+                    field: field.into(),
+                    message: format!("day_num {day} replaced with null; day periods use the start date as their anchor"),
+                });
+            }
+        }
+    }
+}
+
 fn validate_rule(rule: &crate::domain::dates::ScheduleRule) -> Result<()> {
     if matches!(rule.period, Some(Period::Months(n)) if n>12_000)
         || matches!(rule.period, Some(Period::Days(n)) if n>366_000)
@@ -165,9 +221,6 @@ fn validate_rule(rule: &crate::domain::dates::ScheduleRule) -> Result<()> {
     {
         bail!("invalid schedule day number");
     }
-    if matches!(rule.period, Some(Period::Days(_))) && rule.day_num.is_some() {
-        bail!("day_num is not supported for day periods");
-    }
     Ok(())
 }
 
@@ -178,6 +231,7 @@ fn validate_rate(spec: &RateSpec) -> Result<()> {
         ("floor", spec.floor),
         ("coefficient", spec.coefficient),
         ("indicator_rate", spec.indicator_rate),
+        ("opening_rate", spec.opening_rate.map(|(_, rate)| rate)),
     ] {
         if let Some(value) = value {
             finite(name, value)?;

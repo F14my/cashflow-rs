@@ -145,9 +145,6 @@ impl ScheduleRule {
                 }
             }
             Period::Days(step) => {
-                if self.day_num.is_some() {
-                    bail!("day_num is not supported for day periods");
-                }
                 let mut cand = anchor;
                 if after > anchor {
                     let skip = anchor.days_until(after) / step as i32;
@@ -166,6 +163,16 @@ impl ScheduleRule {
     }
 
     pub fn schedule(&self, after: Date, end: Date, include_end: bool) -> Result<Vec<Date>> {
+        self.payment_dates(after, end, include_end, true)
+    }
+
+    pub(crate) fn payment_dates(
+        &self,
+        after: Date,
+        end: Date,
+        include_end: bool,
+        merge_final_stub: bool,
+    ) -> Result<Vec<Date>> {
         let mut dates = self.dates_between(after, end)?;
         if include_end && end > after && dates.last() != Some(&end) {
             if let (Some(last), Some(period)) = (dates.last().copied(), self.period) {
@@ -179,7 +186,7 @@ impl ScheduleRule {
                     Period::Days(n) => last.add_days(n as i32),
                     Period::EndDate => end,
                 };
-                if full_period_end > end {
+                if merge_final_stub && full_period_end > end {
                     dates.pop();
                 }
             }

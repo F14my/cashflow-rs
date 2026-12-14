@@ -31,11 +31,16 @@ fn has_period(rule: &Option<crate::domain::dates::ScheduleRule>) -> bool {
 }
 
 pub(crate) fn last_payment_on_report(deal: &Deal, rule: &ScheduleRule) -> Option<Date> {
-    rule.schedule(deal.deal_date.add_days(-1), deal.maturity_date, true)
-        .ok()?
-        .into_iter()
-        .filter(|d| *d <= deal.report_date)
-        .max()
+    rule.payment_dates(
+        deal.deal_date.add_days(-1),
+        deal.maturity_date,
+        true,
+        deal.merge_final_stub,
+    )
+    .ok()?
+    .into_iter()
+    .filter(|d| *d <= deal.report_date)
+    .max()
 }
 
 fn previous_principal_date(deal: &Deal) -> Option<Date> {
@@ -64,10 +69,20 @@ pub fn main_accrual_start(deal: &Deal) -> Date {
             .map(|d| d.max(deal.deal_date))
             .unwrap_or(report.max(deal.deal_date));
     } else if has_period(&deal.rate_spec.payment_rule) {
-        deal.rate_spec
-            .payment_rule
-            .as_ref()
-            .and_then(|r| last_payment_on_report(deal, r))
+        deal.rate_spec.payment_rule.as_ref().and_then(|r| {
+            if deal.capitalize_interest {
+                // The reported balance already includes capitalization on past dates.
+                if r.period == Some(Period::EndDate) {
+                    None
+                } else {
+                    r.dates_between(deal.deal_date.add_days(-1), report)
+                        .ok()?
+                        .pop()
+                }
+            } else {
+                last_payment_on_report(deal, r)
+            }
+        })
     } else {
         previous_principal_date(deal)
     };
@@ -108,10 +123,12 @@ fn interest_payment_dates(
             .filter(|d| report < *d && *d <= maturity)
             .collect()
     } else if has_period(&spec.payment_rule) {
-        spec.payment_rule
-            .as_ref()
-            .unwrap()
-            .schedule(report, maturity, true)?
+        spec.payment_rule.as_ref().unwrap().payment_dates(
+            report,
+            maturity,
+            true,
+            deal.merge_final_stub,
+        )?
     } else {
         principal_dates.to_vec()
     };
@@ -213,8 +230,15 @@ pub fn build_cashflows_with_models(
                 crate::domain::error::bail!("non-finite accrued interest");
             }
         }
-        let scheduled = plan.scheduled(deal, &rates, event, balance)?;
-        let after_scheduled = balance - scheduled;
+        let capitalized =
+            if deal.capitalize_interest && legs[0].pay_dates.binary_search(&event).is_ok() {
+                (legs[0].accrued * 100.0).round() / 100.0
+            } else {
+                0.0
+            };
+        let funded_balance = balance + capitalized;
+        let scheduled = plan.scheduled(deal, &rates, event, funded_balance)?;
+        let after_scheduled = funded_balance - scheduled;
         let principal_date = plan.dates.binary_search(&event).is_ok();
         let prepayment = if principal_date {
             let amount = models.amount(
@@ -232,14 +256,25 @@ pub fn build_cashflows_with_models(
             0.0
         };
         let after = after_scheduled - prepayment;
-        if !after.is_finite() || after * balance < -1e-8 || after.abs() > balance.abs() + 1e-6 {
+        if !funded_balance.is_finite()
+            || funded_balance * balance < -1e-8
+            || !after.is_finite()
+            || after * funded_balance < -1e-8
+            || after.abs() > funded_balance.abs() + 1e-6
+        {
             crate::domain::error::bail!("invalid balance after principal payment");
         }
         let after = if after.abs() < 1e-8 { 0.0 } else { after };
         let payoff = balance.abs() > 1e-8 && after == 0.0;
         for leg in &mut legs {
             if leg.pay_dates.binary_search(&event).is_ok() || payoff {
-                if leg.accrued.abs() > CF_EPS {
+                let interest = if deal.capitalize_interest && leg.event_type == EventType::Interest
+                {
+                    (leg.accrued * 100.0).round() / 100.0
+                } else {
+                    leg.accrued
+                };
+                if interest.abs() > CF_EPS {
                     out.push(CashFlow {
                         deal_id: deal.deal_id,
                         cashflow_date: event,
@@ -248,7 +283,7 @@ pub fn build_cashflows_with_models(
                         interest_period_start: leg.period_start,
                         interest_period_end: event,
                         principal_cf: 0.0,
-                        interest_cf: leg.accrued,
+                        interest_cf: interest,
                         balance_before: balance,
                         balance_after: balance,
                     });
@@ -257,13 +292,23 @@ pub fn build_cashflows_with_models(
                 leg.period_start = event;
             }
         }
+        if capitalized.abs() > CF_EPS {
+            out.push(principal_flow(
+                deal,
+                event,
+                EventType::Principal,
+                -capitalized,
+                balance,
+                funded_balance,
+            ));
+        }
         if scheduled.abs() > CF_EPS {
             out.push(principal_flow(
                 deal,
                 event,
                 EventType::Principal,
                 scheduled,
-                balance,
+                funded_balance,
                 after_scheduled,
             ));
         }

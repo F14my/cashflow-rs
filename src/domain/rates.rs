@@ -180,8 +180,16 @@ impl<'a> RateEngine<'a> {
         match spec.rate_type {
             RateType::Fixed => Ok(Self::apply_limits(spec, spec.interest_rate)),
             RateType::Float => {
+                let repricing = self.latest_repricing_date(spec, eff)?;
+                if let Some((as_of, rate)) = spec.opening_rate {
+                    let opening_fixing = self.latest_repricing_date(spec, as_of)?;
+                    if (eff >= as_of || repricing == opening_fixing)
+                        && !repricing.is_some_and(|date| date > as_of)
+                    {
+                        return Ok(Self::apply_limits(spec, rate));
+                    }
+                }
                 let indicator_value = if let Some(code) = &spec.indicator {
-                    let repricing = self.latest_repricing_date(spec, eff)?;
                     let mut fixing = repricing.unwrap_or(eff);
                     if let Some(lag) = spec.indicator_lag {
                         fixing = lag.apply(fixing);
@@ -253,6 +261,7 @@ mod tests {
             coefficient: None,
             indicator_lag: None,
             first_repricing_event: None,
+            opening_rate: None,
         }
     }
 
@@ -276,6 +285,8 @@ mod tests {
             product: None,
             behavior_model: None,
             prepayment: None,
+            merge_final_stub: true,
+            capitalize_interest: false,
             warnings: Vec::new(),
         }
     }

@@ -639,3 +639,38 @@ fn simple_ignores_prepayment_without_changing_explicit_principal_payments() {
         .iter()
         .any(|w| w.code == "simple_prepayment_ignored"));
 }
+
+#[test]
+fn explicit_final_stub_flag_keeps_the_last_regular_installment() {
+    let mut x = deal(Discriminator::Rgm, 3);
+    x.maturity_date = d("2024-03-15");
+    assert!(!flows(&x).iter().any(|f| f.cashflow_date == d("2024-03-01")));
+    x.merge_final_stub = false;
+    assert!(flows(&x).iter().any(|f| f.cashflow_date == d("2024-03-01")));
+}
+
+#[test]
+fn capitalized_interest_changes_the_next_period_balance_and_reconciles_at_close() {
+    let mut x = deal(Discriminator::Simple, 3);
+    x.capitalize_interest = true;
+    x.rate_spec.interest_rate = 0.12;
+    let f = flows(&x);
+    let feb: Vec<_> = f
+        .iter()
+        .filter(|f| f.cashflow_date == d("2024-02-01"))
+        .collect();
+    assert_eq!(feb.len(), 2);
+    assert_eq!(feb[0].event_type, EventType::Interest);
+    assert_eq!(feb[1].event_type, EventType::Principal);
+    near(feb[0].interest_cf, -feb[1].principal_cf);
+    let march_interest = f
+        .iter()
+        .find(|f| f.cashflow_date == d("2024-03-01") && f.event_type == EventType::Interest)
+        .unwrap();
+    near(march_interest.balance_before, feb[1].balance_after);
+    near(
+        f.iter().map(|f| f.principal_cf).sum(),
+        x.outstanding_principal,
+    );
+    near(f.last().unwrap().balance_after, 0.0);
+}

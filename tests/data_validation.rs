@@ -180,3 +180,51 @@ fn control_csv_matches_independent_analytical_cashflows() {
         near(a.balance_after, e[6].parse().unwrap());
     }
 }
+
+#[test]
+fn day_based_schedule_and_conflicting_subsidy_limits_warn_instead_of_rejecting() {
+    let (columns, rows) = table("data/prepayments_deals.csv");
+    let mut record = rows
+        .into_iter()
+        .find(|r| r[columns.iter().position(|c| c == "discriminator").unwrap()] == "SIMPLE")
+        .unwrap();
+    let mut set = |col: &str, value: &str| {
+        record[columns.iter().position(|c| c == col).unwrap()] = value.into()
+    };
+    set("interest_payment_rule_start_dttm", "15.08.2022");
+    set("interest_payment_rule_period_cd", "30D");
+    set("interest_payment_rule_day_num", "29");
+    set("sub_rate_type_cd", "FIXED");
+    set("sub_interest_rate", "0.05");
+    set("sub_floor_limit_interest_rate", "0.03");
+    set("sub_cap_limit_interest_rate", "0.01");
+    let parsed = parse_deal_batch(&columns, &[record], None, 1).unwrap();
+    assert!(parsed.rejected.is_empty());
+    let x = &parsed.deals[0];
+    assert!(x.warnings.iter().any(|w| w.code == "daily_rule_day_reset"));
+    assert!(x.warnings.iter().any(|w| w.code == "subsidy_limits_reset"));
+    let sub = x.sub_rate_spec.as_ref().unwrap();
+    assert!(sub.cap.is_none() && sub.floor.is_none());
+}
+
+#[test]
+fn opening_float_rate_is_used_until_first_reset() {
+    use cashflow::domain::model::RateType;
+    use cashflow::domain::rates::RateEngine;
+    let mut x = deal(cashflow::domain::model::Discriminator::Simple, 3);
+    x.rate_spec.rate_type = RateType::Float;
+    x.rate_spec.interest_rate = 0.01;
+    x.rate_spec.indicator_rate = Some(0.08);
+    x.rate_spec.opening_rate = Some((x.report_date, 0.12));
+    x.rate_spec.repricing_dates = vec![d("2024-02-01")];
+    let history = IndicatorHistory::new();
+    let rate = RateEngine::new(&x, &history, x.day_count);
+    near(
+        rate.annual_rate_on(&x.rate_spec, d("2024-01-31")).unwrap(),
+        0.12,
+    );
+    near(
+        rate.annual_rate_on(&x.rate_spec, d("2024-02-01")).unwrap(),
+        0.09,
+    );
+}
