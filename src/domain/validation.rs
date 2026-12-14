@@ -102,8 +102,9 @@ pub fn normalize_deal(deal: &Deal) -> Result<Deal> {
     if deal.behavior_model.is_some() && deal.prepayment.is_none() {
         bail!("behavior_model_cd requires prepayment_rate_monthly and prepayment_mode (or prepayment_models)");
     }
-    // With nonnegative rates, accrued interest follows the asset/liability sign.
-    if deal.rate_spec.interest_rate >= 0.0
+    // For FLOAT, neither the spread nor today's coupon determines the sign of past accruals.
+    if deal.rate_spec.rate_type == RateType::Fixed
+        && deal.rate_spec.interest_rate >= 0.0
         && deal
             .accrued_interest
             .is_some_and(|a| a * deal.outstanding_principal < 0.0)

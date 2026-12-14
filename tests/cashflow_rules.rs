@@ -354,6 +354,37 @@ fn negative_accrued_interest_is_reset_with_warning_and_zero_stays_zero() {
 }
 
 #[test]
+fn float_preserves_accrued_interest_regardless_of_spread_or_current_rate() {
+    let mut x = deal(Discriminator::Simple, 1);
+    x.deal_date = d("2023-12-03");
+    x.report_date = d("2024-01-02");
+    x.outstanding_principal = 36_500.0;
+    x.start_principal = Some(x.outstanding_principal);
+    x.accrued_interest = Some(-15.0);
+    x.rate_spec.rate_type = RateType::Float;
+
+    // The first two coupons are identical. In the third case the rate has
+    // turned positive, but the supplied accrual still covers the past.
+    for (spread, index, expected) in [(0.01, -0.02, -45.0), (-0.01, 0.0, -45.0), (0.01, 0.0, 15.0)]
+    {
+        x.rate_spec.interest_rate = spread;
+        x.rate_spec.indicator_rate = Some(index);
+        let result = calculate_deal(&x, &IndicatorHistory::new(), &CalcConfig::default()).unwrap();
+        assert!(!result
+            .warnings
+            .iter()
+            .any(|w| w.code == "accrued_interest_reset"));
+        let payment = result
+            .cashflows
+            .iter()
+            .find(|c| c.event_type == EventType::Interest)
+            .unwrap();
+        assert_eq!(payment.interest_period_start, x.report_date);
+        near(payment.interest_cf, expected);
+    }
+}
+
+#[test]
 fn deposits_keep_their_negative_sign_and_repay_without_crossing_zero() {
     let mut x = deal(Discriminator::Ann, 12);
     x.outstanding_principal = -1000.0;
