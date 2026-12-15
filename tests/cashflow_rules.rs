@@ -363,8 +363,7 @@ fn float_preserves_accrued_interest_regardless_of_spread_or_current_rate() {
     x.accrued_interest = Some(-15.0);
     x.rate_spec.rate_type = RateType::Float;
 
-    // The first two coupons are identical. In the third case the rate has
-    // turned positive, but the supplied accrual still covers the past.
+    // Past accrual can stay negative after the coupon turns positive.
     for (spread, index, expected) in [(0.01, -0.02, -45.0), (-0.01, 0.0, -45.0), (0.01, 0.0, 15.0)]
     {
         x.rate_spec.interest_rate = spread;

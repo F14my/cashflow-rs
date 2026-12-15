@@ -195,7 +195,7 @@ impl<'a> RateEngine<'a> {
         let index = if let Some(code) = &spec.indicator {
             let date = reset.unwrap_or(effective);
             let mut fixing = spec.indicator_lag.map_or(date, |lag| lag.apply(date));
-            // An unrelated payment must not trigger a forecast fixing.
+            // Without a reset, do not use a forecast for the payment date.
             if reset.is_none() {
                 fixing = fixing.min(self.deal.report_date);
             }

@@ -133,7 +133,6 @@ def compare(expected, actual, tolerance, detail_path, rate_tolerance, first_path
                 else:
                     count["rate_ok"] += 1
 
-        # Only link observations. Earlier differences do not prove causation.
         if kind in RATE_COLUMNS:
             last_rates[deal_id, kind] = when if status != "value" or "rate" in failed else None
         if status == "value" and not failed:

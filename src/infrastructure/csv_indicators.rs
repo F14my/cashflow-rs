@@ -29,8 +29,7 @@ pub fn load_indicator_csv(
     history.insert(indicator, points)
 }
 
-/// Forecasts are grouped by valuation date so a mixed portfolio cannot use
-/// forecasts prepared after the deal's reporting date.
+/// Keep each reporting date's forecast separate.
 pub fn load_forecast_csv(
     history: &mut IndicatorHistory,
     indicator: &str,

@@ -214,7 +214,6 @@ fn value(
     })
 }
 
-/// Overlay observations and dated forecasts independently for this request.
 pub fn merged_indicators(
     state: &AppState,
     extra: &[IndicatorDto],
